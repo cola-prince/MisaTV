@@ -36,10 +36,9 @@ import 'auto_line_switch.dart';
       (e) => episodeSignature(e.name) == signature,
     );
     if (matches.length == 1) return (flag: flag, index: matches.single);
-    if (matches.isNotEmpty || RegExp(r'^n\d+$').hasMatch(signature)) {
-      return null;
-    }
+    if (matches.isNotEmpty) return null;
   }
+  if (!_allowsHistoryIndexFallback(signature)) return null;
   if (historyIndex != null &&
       historyIndex >= 0 &&
       historyIndex < original.length) {
@@ -47,6 +46,9 @@ import 'auto_line_switch.dart';
   }
   return null;
 }
+
+bool _allowsHistoryIndexFallback(String signature) =>
+    signature.isEmpty || signature == '正片';
 
 List<int> _matchingIndices(
   List<Episode> episodes,

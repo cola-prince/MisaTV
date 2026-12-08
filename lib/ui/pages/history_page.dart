@@ -6,6 +6,7 @@ import '../../models/site_config.dart';
 import '../../models/user_data.dart';
 import '../../models/vod.dart';
 import '../../services/discover/cover_images.dart';
+import '../../services/player/history_playlist.dart';
 import '../../state/app_state.dart';
 import '../open_player.dart';
 import '../widgets/empty_state.dart';
@@ -467,23 +468,26 @@ class _HistoryPageState extends State<HistoryPage> {
       _toast(context, '重新获取失败，请回到详情页重新播放');
       return;
     }
-    final flag = freshDetail.flags.contains(item.flag)
-        ? item.flag
-        : freshDetail.flags.first;
-    final episodes = freshDetail.episodeList(flag);
-    if (episodes.isEmpty) {
-      _toast(context, '该剧集暂时没有可播线路');
+    final match = locateHistoryEpisode(
+      freshDetail,
+      flag: item.flag,
+      name: item.episodeName,
+      rawUrl: '',
+      historyIndex: item.episodeIndex,
+    );
+    if (match == null) {
+      _toast(context, '未找到历史记录中的选集，请回到详情页重新播放');
       return;
     }
-    final index = item.episodeIndex.clamp(0, episodes.length - 1);
+    final episodes = freshDetail.episodeList(match.flag);
     await openVodPlayer(
       context,
       app,
       PlayerSession(
         detail: freshDetail.copyWith(id: item.vodId),
         site: site,
-        flag: flag,
-        episodeIndex: index,
+        flag: match.flag,
+        episodeIndex: match.index,
         episodes: episodes,
         startPositionMs: item.positionMs,
       ),

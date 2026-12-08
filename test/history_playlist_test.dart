@@ -45,11 +45,73 @@ void main() {
     }
   });
 
+  test('日期集名缺失时不回退到可能已变化的历史下标', () {
+    expect(
+      locateHistoryEpisode(
+        _detail,
+        flag: '原线路',
+        name: '2024-01-01期',
+        rawUrl: 'old-address',
+        historyIndex: 1,
+      ),
+      isNull,
+    );
+  });
+
+  test('日期集名仍存在时按归一化名称匹配重排后的选集', () {
+    const reordered = VodDetail(
+      id: 'show',
+      name: '剧集',
+      flags: ['原线路'],
+      episodes: {
+        '原线路': [
+          Episode(name: '2024/01/02期', url: 'source/new-2'),
+          Episode(name: '2024/01/01期', url: 'source/new-1'),
+        ],
+      },
+    );
+    expect(
+      locateHistoryEpisode(
+        reordered,
+        flag: '原线路',
+        name: '2024-01-01期',
+        rawUrl: 'old-address',
+        historyIndex: 0,
+      ),
+      (flag: '原线路', index: 1),
+    );
+  });
+
+  test('重复集名不退回到历史下标', () {
+    const duplicated = VodDetail(
+      id: 'show',
+      name: '剧集',
+      flags: ['原线路'],
+      episodes: {
+        '原线路': [
+          Episode(name: '2024-01-01期', url: 'source/1'),
+          Episode(name: '2024/01/01期', url: 'source/1b'),
+        ],
+      },
+    );
+    expect(
+      locateHistoryEpisode(
+        duplicated,
+        flag: '原线路',
+        name: '2024-01-01期',
+        rawUrl: 'old-address',
+        historyIndex: 0,
+      ),
+      isNull,
+    );
+  });
+
   test('原线路的通用集名可用历史下标，明确但缺失的集号不可用', () {
     for (final (name, index, expected) in [
       ('正片', 1, (flag: '原线路', index: 1)),
       ('正片', 8, null),
       ('正片', null, null),
+      ('', 1, (flag: '原线路', index: 1)),
       ('第9集', 1, null),
     ]) {
       expect(
