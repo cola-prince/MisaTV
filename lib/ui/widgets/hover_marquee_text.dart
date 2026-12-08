@@ -1,7 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show OverflowBoxFit;
+// OverflowBoxFit 只在 rendering 层导出，material / widgets 不带它。
+import 'package:flutter/rendering.dart';
 
 /// 悬停跑马灯文本：标题放不下、被省略号截断时，鼠标移上去会自动横向循环滚动。
 ///
@@ -116,67 +117,90 @@ class _HoverMarqueeTextState extends State<HoverMarqueeText>
         final truncated = normalPainter.didExceedMaxLines;
         normalPainter.dispose();
         fullPainter.dispose();
+        // 高度完全交给 `Text` 自己决定，不再用 `TextPainter.height` 撑
+        // `SizedBox`。painter 只算字体的 em 高度（字号 13 → 13px），而 `Text`
+        // 走 `RenderParagraph`，会把行距与 ascent/descent 一并算进去
+        // （同例实测 19px）。之前用 painter 的高度限制外层，多出来的 6px 没有
+        // 位置，文字的 descender 就被裁掉——表现正是「分类名 / 集数文字下半截
+        // 看不见」。`_textWidth` 仍用 painter 量，它跟高度无关。
         _textWidth = textWidth;
         _canScroll = truncated && textWidth > available + 0.5;
 
-        final scrolling = _isHovered && _canScroll;
-        if (scrolling || _controller.isAnimating) {
+        final hovering = _isHovered;
+        if ((hovering && _canScroll) || _controller.isAnimating) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) _syncAnimation();
           });
         }
 
-        final title = Text(
-          widget.text,
-          maxLines: widget.maxLines,
-          overflow: widget.overflow,
-          style: widget.style,
-          textAlign: widget.textAlign,
-        );
-        final marquee = scrolling
-            ? ClipRect(
-                child: AnimatedBuilder(
-                  animation: _controller,
-                  builder: (context, _) {
-                    final shift = _controller.value * (textWidth + widget.gap);
-                    return OverflowBox(
-                      alignment: Alignment.topLeft,
-                      maxWidth: double.infinity,
-                      fit: OverflowBoxFit.deferToChild,
-                      child: Transform.translate(
-                        offset: Offset(-shift, 0),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              widget.text,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: widget.style,
-                            ),
-                            SizedBox(width: widget.gap),
-                            Text(
-                              widget.text,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: widget.style,
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              )
-            : null;
-        // 静态标题决定高度，滚动层使用同一有限高度。
-        final content = marquee == null
-            ? title
-            : Stack(
+        // 悬停滚动分支同样不钳高度：`OverflowBox` 内部本身不受约束，
+        // 这里若用 painter 估算的高度反而会把文字裁掉一截。
+        //
+        // 但**必须**用 deferToChild：默认的 `max` 会让 OverflowBox 把自己
+        // 撑到父约束的最大值，而 Column 给子节点的是无界高度，
+        // `maxHeight: double.infinity` + `fit: max` 直接得到 Size(w, Infinity)，
+        // 触发「infinite size」断言，release 下整张卡片不再绘制
+        // —— 窄卡片（首页固定列数）标题几乎必然被截断，于是表现为
+        // 「鼠标移上去封面消失」。
+        final content = hovering && _canScroll
+            ? Stack(
                 children: [
-                  Opacity(opacity: 0, child: title),
-                  Positioned.fill(child: marquee),
+                  // 透明占位：保持未悬停时的文本块高度，悬停不改变卡片布局。
+                  Opacity(
+                    opacity: 0,
+                    child: Text(
+                      widget.text,
+                      maxLines: widget.maxLines,
+                      overflow: widget.overflow,
+                      style: widget.style,
+                      textAlign: widget.textAlign,
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: ClipRect(
+                      child: AnimatedBuilder(
+                        animation: _controller,
+                        builder: (context, _) {
+                          final shift =
+                              _controller.value * (textWidth + widget.gap);
+                          return OverflowBox(
+                            alignment: Alignment.topLeft,
+                            maxWidth: double.infinity,
+                            fit: OverflowBoxFit.deferToChild,
+                            child: Transform.translate(
+                              offset: Offset(-shift, 0),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    widget.text,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: widget.style,
+                                  ),
+                                  SizedBox(width: widget.gap),
+                                  Text(
+                                    widget.text,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: widget.style,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
                 ],
+              )
+            : Text(
+                widget.text,
+                maxLines: widget.maxLines,
+                overflow: widget.overflow,
+                style: widget.style,
+                textAlign: widget.textAlign,
               );
 
         if (widget.externalHover != null) {
