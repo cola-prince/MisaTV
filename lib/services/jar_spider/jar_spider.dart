@@ -33,6 +33,7 @@ import '../search_round.dart';
 import 'bili_dash_fallback.dart';
 import 'dex_big_string.dart';
 import 'hyms_native.dart';
+import 'serve_pool_key.dart';
 import 'spider_env.dart';
 import 'spider_failure.dart';
 import 'spider_host.dart';
@@ -484,6 +485,9 @@ class JarSpiderService {
       Platform.isWindows &&
       site.isJarSpider &&
       _className(site) == 'com.github.catvod.spider.AListSh';
+
+  bool _usesAListLoginPool(SourceBean site) =>
+      supportsAListLogin(site) && alistLoginOrigin(site.ext) != null;
 
   /// Returns false only for a cancelled prompt. Unsupported sources keep loading.
   Future<bool> prepareAListLogin(
@@ -1070,7 +1074,13 @@ class JarSpiderService {
   JarServeHost? _pickWarmServeHost(String jarKey) {
     JarServeHost? best;
     for (final entry in _servePools.entries) {
-      if (!entry.key.startsWith('$jarKey|')) continue;
+      if (!servePoolKeyMatchesJarProfile(
+        poolKey: entry.key,
+        jarKey: jarKey,
+        alistLoginProfile: false,
+      )) {
+        continue;
+      }
       for (final host in entry.value) {
         if (!host.alive || host.inflight != 0) continue;
         // 多个候选时优先带宿主代理端口的（壳的 /chunk 依赖它）。
@@ -1136,7 +1146,7 @@ class JarSpiderService {
       hostKey = k;
     }
 
-    if (reuseWarm) {
+    if (reuseWarm && !_usesAListLoginPool(site)) {
       // 先试「直接拿池里的空闲 host」：零调用、零等待。
       final raw = await _rawJar(site);
       final jarKey = p.basenameWithoutExtension(raw.path);
@@ -3786,7 +3796,11 @@ class JarSpiderService {
       } else if (!interactiveLogin) {
         try {
           return await _runServe(
-            key: servePoolSuffix == null ? key : '$key$servePoolSuffix',
+            key: servePoolKeyForJar(
+              jarKey: key,
+              alistLoginProfile: jna != null,
+              suffix: servePoolSuffix,
+            ),
             java: java,
             classpath: classpath,
             jar: jar,
