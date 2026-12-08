@@ -5,6 +5,7 @@ import '../../core/utils/text_utils.dart';
 import '../../models/site_config.dart';
 import '../../models/user_data.dart';
 import '../../models/vod.dart';
+import '../../services/discover/cover_images.dart';
 import '../../state/app_state.dart';
 import '../open_player.dart';
 import '../widgets/empty_state.dart';
@@ -374,6 +375,7 @@ class _HistoryPageState extends State<HistoryPage> {
     }
     VodDetail synthetic(String episodeUrl) => VodDetail(
       id: item.vodId,
+      detailRequestId: item.detailRequestId,
       name: item.name,
       pic: item.pic,
       remarks: item.remarks,
@@ -399,7 +401,8 @@ class _HistoryPageState extends State<HistoryPage> {
 
     // 快速续播：不再先 `await` 一次详情（JAR / 加固壳详情可能几十秒）。
     // 先把当前集交给播放器立即起播，完整选集由播放器后台补全。
-    Future<VodDetail?> loadFull() => app.sourceService.detail(site, item.vodId);
+    Future<VodDetail?> loadFull() =>
+        app.sourceService.detail(site, item.detailLookupId, name: item.name);
 
     // 1) 新版记录带原始集数地址：交给播放器重新取链（网盘临时地址不复用）。
     if (storedRaw.isNotEmpty) {
@@ -415,6 +418,7 @@ class _HistoryPageState extends State<HistoryPage> {
           episodes: detail.episodeList(item.flag),
           startPositionMs: item.positionMs,
           loadFullDetail: loadFull,
+          historyEpisodeIndex: item.episodeIndex,
         ),
       );
       return;
@@ -443,6 +447,7 @@ class _HistoryPageState extends State<HistoryPage> {
           ),
           startPositionMs: item.positionMs,
           loadFullDetail: loadFull,
+          historyEpisodeIndex: item.episodeIndex,
         ),
       );
       return;
@@ -452,7 +457,7 @@ class _HistoryPageState extends State<HistoryPage> {
     _toast(context, '取流地址已失效，正在重新获取播放地址…');
     VodDetail? fresh;
     try {
-      fresh = await app.sourceService.detail(site, item.vodId);
+      fresh = await loadFull();
     } catch (_) {
       fresh = null;
     }
@@ -475,7 +480,7 @@ class _HistoryPageState extends State<HistoryPage> {
       context,
       app,
       PlayerSession(
-        detail: freshDetail,
+        detail: freshDetail.copyWith(id: item.vodId),
         site: site,
         flag: flag,
         episodeIndex: index,
@@ -556,7 +561,7 @@ class _HistoryTile extends StatelessWidget {
                           ),
                         )
                       : Image.network(
-                          item.pic,
+                          doubanImageDisplayUrl(item.pic),
                           fit: BoxFit.cover,
                           cacheWidth: 200,
                           errorBuilder: (_, _, _) => Container(
