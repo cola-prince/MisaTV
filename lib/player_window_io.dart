@@ -7,6 +7,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'ui/widgets/drive_web_login_dialog.dart';
+
 import 'app.dart';
 import 'core/logging/app_log.dart';
 import 'core/net/app_http.dart';
@@ -206,8 +208,11 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
   @override
   void initState() {
     super.initState();
+    installSpiderDriveLogin(_navigatorKey);
     windowManager.addListener(this);
   }
+
+  final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void dispose() {
@@ -241,6 +246,7 @@ class _StandalonePlayerAppState extends State<_StandalonePlayerApp>
     return AnimatedBuilder(
       animation: state,
       builder: (context, _) => MaterialApp(
+        navigatorKey: _navigatorKey,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.build(state.accentColor, Brightness.light),
         darkTheme: AppTheme.build(state.accentColor, Brightness.dark),

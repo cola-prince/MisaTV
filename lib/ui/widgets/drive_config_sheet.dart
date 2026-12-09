@@ -109,7 +109,9 @@ class _DriveConfigPanelState extends State<DriveConfigPanel> {
         _actionText.contains('uc')) {
       return 'uc';
     }
-    if (_actionText.contains('百度') || _actionText.contains('baidu')) {
+    if (_actionText.contains('百度') ||
+        _actionText.contains('嘟嘟') ||
+        _actionText.contains('baidu')) {
       return 'baidu';
     }
     if (_isTokenAction) return 'uc';

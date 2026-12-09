@@ -57,14 +57,14 @@ final _rules = <_HintRule>[
   _HintRule(
     'quark',
     driveProviderNames['quark']!,
-    ['夸克', RegExp('quark', caseSensitive: false)],
+    ['夸克', '夸父', RegExp('quark', caseSensitive: false)],
     supported: true,
     webLogin: true,
   ),
   _HintRule(
     'baidu',
     driveProviderNames['baidu']!,
-    ['百度', RegExp('baidu', caseSensitive: false)],
+    ['百度', '嘟嘟', RegExp('baidu', caseSensitive: false)],
     supported: true,
     webLogin: true,
   ),
@@ -75,6 +75,7 @@ final _rules = <_HintRule>[
       // 避免把 quark / uhd 之类误判成 UC。
       RegExp(r'(^|[^a-z])uc([^a-z]|$)', caseSensitive: false),
       '优视',
+      '优汐',
     ],
     supported: true,
     webLogin: true,
@@ -97,6 +98,7 @@ final _rules = <_HintRule>[
   ], supported: true),
   _HintRule('aliyun', '阿里云盘', [
     '阿里',
+    '阿狸',
     RegExp('aliyun', caseSensitive: false),
     RegExp(r'(^|[^a-z])ali([^a-z]|$)', caseSensitive: false),
   ]),

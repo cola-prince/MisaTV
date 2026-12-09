@@ -90,6 +90,7 @@ public class SpiderHost {
   }
 
   public static void main(String[] args) {
+    if (Boolean.getBoolean("misatv.spider.scanDialogs")) android.os.Looper.getMainLooper();
     // 站源载荷（尤其加固壳）可能自己调用 System.exit 杀死宿主。
     // 在加载任何 spider jar 之前安装守卫：宿主自己的退出照常放行，
     // 载荷发起的退出只让本次 RPC 失败，进程继续服务后续请求。
@@ -124,9 +125,10 @@ public class SpiderHost {
       Env env = setupEnv(jars);
       bindHostProxyLoader(env.cl);
       String[] invocation = args.length > 3 ? Arrays.copyOfRange(args, 3, args.length) : new String[0];
+      Object spider = newSpider(env, args[1], invocation);
       String result = "alistLogin".equals(args[2])
-          ? AListLoginBridge.setup(newSpider(env, args[1], invocation), realOut)
-          : dispatch(env, args[1], args[2], invocation, null);
+          ? AListLoginBridge.setup(spider, realOut)
+          : dispatchMethod(spider, args[2], invocation);
       realOut.println(result == null ? "" : result);
       realOut.flush();
       if (hold) {
@@ -134,6 +136,12 @@ public class SpiderHost {
         String line;
         while ((line = in.readLine()) != null) {
           if ("quit".equals(line.trim())) break;
+          if (!Boolean.getBoolean("misatv.spider.scanDialogs")) continue;
+          String[] next = new com.google.gson.Gson().fromJson(line, String[].class);
+          String response = dispatchMethod(spider, "playerContent",
+              new String[]{invocation[0], next[0], next[1], next[2]});
+          realOut.println(new com.google.gson.Gson().toJson(response));
+          realOut.flush();
         }
         System.exit(0); // 宿主已放手（播放结束/应用退出）；壳内守护线程不保证自然结束
       }
@@ -1008,6 +1016,11 @@ public class SpiderHost {
    * 写不进去（别的壳、字段被改名）就算了：该方法所有异常静默，绝不影响正常调用。
    */
   private static void skipDriveLoginGuard(Object sp, String flag) {
+    // 夸父会维护扫码授权状态；扫码期间保留它的网盘闸门和当前线路名。
+    if (System.getProperty("misatv.spider.scanEndpoint") != null
+        && flag != null && flag.matches("(?i).*(夸父|夸克|quark).*")) {
+      return;
+    }
     try {
       // ★ 关键：真实实现（WoGG）与 `Cloud_quark` 在**不同的 ClassLoader** 里 ——
       //   WoGG 来自 converted jar，Cloud_quark 来自 `-Dtvbox.shellShimClasses` 指向的
@@ -1060,7 +1073,11 @@ public class SpiderHost {
         "com.github.catvod.spider.Cloud_baidu",
       };
       String[] fields = {"N", "G4", "N", "N", "N"};
+      boolean ucSmartScan = System.getProperty("misatv.spider.scanEndpoint") != null
+          && flag.matches("(?i).*(优汐|UC).*智.*");
       for (int i = 0; i < owners.length; i++) {
+        // 优汐智根据线路切换触发自己的二次授权。提前对齐 N 会让它跳过扫码。
+        if (ucSmartScan && owners[i].endsWith(".Cloud_uc")) continue;
         for (ClassLoader cl : loaders) {
           if (cl == null) continue;
           try {
@@ -1134,6 +1151,11 @@ public class SpiderHost {
       final String flag = r.length > 0 ? r[0] : "";
       final String playId = r.length > 1 ? r[1] : "";
       skipDriveLoginGuard(sp, flag);
+      if (Boolean.getBoolean("misatv.spider.scanDialogs")) {
+        return WORKERS.submit(() -> (String) sp.getClass()
+            .getMethod("playerContent", String.class, String.class, List.class)
+            .invoke(sp, flag, playId, vips)).get();
+      }
       return (String) sp.getClass().getMethod("playerContent", String.class, String.class, List.class)
           .invoke(sp, flag, playId, vips);
     }

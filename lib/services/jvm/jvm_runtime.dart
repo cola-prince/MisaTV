@@ -198,7 +198,7 @@ class JvmRuntime {
 
   /// 内置兼容层版本号：改了 assets/jvm 里的 jar（stubs / shell-shim / SpiderHost…）就 +1。
   /// 已安装目录只有在版本号变化时才整体刷新，避免每次启动都读一遍 5MB 资产。
-  static const _shimsRev = 17;
+  static const _shimsRev = 18;
 
   /// 老安装目录升级：把随包内置的兼容层刷新到当前版本（运行中的 JVM 占用时下次再试）。
   Future<void> ensureShims() async {
@@ -221,8 +221,11 @@ class JvmRuntime {
           if (optional) continue;
           ok = false;
         }
-      } catch (_) {
-        if (!optional) ok = false;
+      } catch (error) {
+        if (!optional) {
+          ok = false;
+          AppLog.w('jvm', '兼容层更新失败 ${entry.value}：$error');
+        }
       }
     }
     if (!ok) return;
@@ -242,17 +245,11 @@ class JvmRuntime {
       data.offsetInBytes,
       data.lengthInBytes,
     );
-    // 内置 jar 会随应用升级（如 SpiderHost 的类加载器修复）：只看「文件存在」会
-    // 让老安装目录永远停在旧版本。大小不同即视为新版本并覆盖。
-    if (!file.existsSync() || file.lengthSync() != bytes.length) {
-      try {
-        file.parent.createSync(recursive: true);
-        final tmp = File('${file.path}.tmp');
-        tmp.writeAsBytesSync(bytes, flush: true);
-        tmp.renameSync(file.path);
-      } catch (_) {
-        // 被运行中的 JVM 占用 → 下次启动再替换。
-      }
+    if (!file.existsSync() || !listEquals(file.readAsBytesSync(), bytes)) {
+      file.parent.createSync(recursive: true);
+      final tmp = File('${file.path}.tmp');
+      tmp.writeAsBytesSync(bytes, flush: true);
+      tmp.renameSync(file.path);
     }
     return file;
   }

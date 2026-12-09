@@ -13,8 +13,58 @@ import '../../services/drive/quark_session.dart';
 import '../../services/drive/bili_session.dart';
 import '../../services/drive/pan115_session.dart';
 import '../../services/drive/uc_session.dart';
+import '../../services/jar_spider_service.dart';
 import 'drive_cookie_dialog.dart';
 import 'uc_tv_login_dialog.dart';
+
+Dialog _driveLoginFrame({required Widget child}) => Dialog(
+  insetPadding: const EdgeInsets.all(16),
+  clipBehavior: Clip.antiAlias,
+  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+  child: child,
+);
+
+/// 桌面端显示当前播放蜘蛛发起的二维码。
+void installSpiderDriveLogin([GlobalKey<NavigatorState>? navigatorKey]) {
+  setSpiderScanPresenter((title, image, dismissed) async {
+    final navigator = (navigatorKey ?? appNavigatorKey).currentState;
+    if (navigator == null) return;
+    final route = DialogRoute<void>(
+      context: navigator.context,
+      barrierDismissible: false,
+      builder: (context) => _driveLoginFrame(
+        child: SizedBox(
+          width: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(title),
+                subtitle: const Text('请使用网盘 App 扫码'),
+                trailing: IconButton(
+                  tooltip: '关闭',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Image.memory(base64Decode(image), width: 230),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    unawaited(
+      dismissed.then((_) {
+        if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+      }),
+    );
+    await navigator.push(route);
+  });
+}
 
 /// 网盘网页扫码登录：直接加载官方登录页，由网盘页面自己展示二维码
 /// （UC 页面内可切换 UC 扫码 / TV 扫码），登录成功后从 WebView2 读取
@@ -863,10 +913,7 @@ class _DriveWebLoginDialogState extends State<_DriveWebLoginDialog> {
         : (availableHeight > 0 ? availableHeight : 520.0);
     final minHeight = maxHeight < 520.0 ? maxHeight : 520.0;
     final height = (size.height * 0.9).clamp(minHeight, maxHeight);
-    return Dialog(
-      insetPadding: const EdgeInsets.all(16),
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+    return _driveLoginFrame(
       child: SizedBox(
         width: width,
         height: height,

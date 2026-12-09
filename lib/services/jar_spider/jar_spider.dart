@@ -21,6 +21,7 @@ import '../../models/vod.dart';
 import '../bundled_runtime.dart';
 import '../drive/baidu_native.dart';
 import '../drive/drive_ext.dart';
+import '../drive/drive_line_hint.dart';
 import '../drive/quark_native.dart';
 import '../drive/uc_native.dart';
 import '../runtime_extension.dart';
@@ -39,6 +40,7 @@ import 'spider_env.dart';
 import 'spider_failure.dart';
 import 'spider_host.dart';
 export 'jar_spider_android.dart';
+export 'spider_host.dart' show setSpiderScanPresenter;
 
 /// 下载到的内容 md5 与订阅声明不一致（通常是 CDN 回了错误页），可重连重试。
 class _JarChecksumException implements Exception {
@@ -167,6 +169,9 @@ class JarSpiderService {
 
   /// 播放回退专用的 serve host（唯一 pool key，播放结束后直接关闭）。
   JarServeHost? _playServeHost;
+  JarSpiderHost? _scanHost;
+  (String, String, String, String)? _scanSource;
+  Timer? _scanReaper;
   String? _playServeKey;
 
   /// 当前 pin 住的 serve host 是**从浏览池借来的**（预热留下的那只）。
@@ -888,13 +893,37 @@ class JarSpiderService {
     }
     // 加固壳的取流地址指向**这个 JVM 自己**（壳内多线程取流服务 / 宿主代理），
     // 所以播放必须在「打完结果后不退出」的常驻进程里跑。
-    var text = await _invokePlay(
-      site,
-      flag,
-      id,
-      vipFlags,
-      retryAuth: retryAuth,
-    );
+    final scanSource = (site.key, site.api, _jarUrlOf(site), site.ext);
+    final cachedScan = _scanHost;
+    if (cachedScan != null && _scanSource != scanSource) {
+      await _releaseScanHost();
+    }
+    String? text;
+    if (cachedScan != null && _scanSource == scanSource) {
+      _scanReaper?.cancel();
+      _scanReaper = null;
+      text = await cachedScan.playAgain(
+        [flag, id, vipFlags.join(',')],
+        Duration(seconds: site.timeout + 120),
+        scanRequestsAfterCurrent: () {
+          final dialog = cachedScan.scanDialog;
+          if (dialog == null) return const Stream<void>.empty();
+          return dialog.scanRequestsAfter(dialog.scanRequestVersion);
+        },
+      );
+      if (text != null &&
+          identical(_scanHost, cachedScan) &&
+          cachedScan.alive) {
+        _playHost = cachedScan;
+        AppLog.i('jar', '复用已扫码的播放进程 pid=${cachedScan.pid}');
+      } else {
+        text = null;
+        if (identical(_scanHost, cachedScan)) {
+          await _releaseScanHost(expected: cachedScan);
+        }
+      }
+    }
+    text ??= await _invokePlay(site, flag, id, vipFlags, retryAuth: retryAuth);
     var result = normalizeSpiderPlay(text, flag);
     // ★ 已绑定却仍收到「还没有配置 XX Cookie / 请先去配置中心」或夸克 download 404：
     // 常驻 JVM 只在 init 读一次 cookie，且 `__puus` 会过期；先按 winbox 的方式刷新会话
@@ -981,6 +1010,16 @@ class JarSpiderService {
       return result;
     }
     if (host != null) {
+      if (host.usedScanDialog && result.url.isNotEmpty) {
+        _scanHost = host;
+        _scanSource = scanSource;
+        if (identical(_playHost, host)) {
+          _scanReaper?.cancel();
+          _scanReaper = null;
+        } else {
+          _scheduleScanReaper();
+        }
+      }
       if (result.url.isNotEmpty && result.url.contains('127.0.0.1')) {
         // 宿主网盘路由优先交给本地中继（桌面端 JVM 不提供 do=pan）。
         final relayUrl = _relayHostProxyUrl(result.url);
@@ -1355,9 +1394,11 @@ class JarSpiderService {
 
   String? _driveProviderFromFlag(String flag) {
     final lower = flag.toLowerCase();
-    if (flag.contains('夸克') || lower.contains('quark')) return 'quark';
+    final provider = driveHintFromFlag(flag)?.provider;
+    if (provider == 'quark' || provider == 'uc' || provider == 'baidu') {
+      return provider;
+    }
     if (flag.contains('UC') || lower.contains('uc')) return 'uc';
-    if (flag.contains('百度') || lower.contains('baidu')) return 'baidu';
     if (_looksLikeBiliFlag(flag)) return 'bili';
     if (RegExp(r'(^|[^0-9])115([^0-9]|$)').hasMatch(flag)) return '115';
     if (flag.contains('迅雷') ||
@@ -1597,6 +1638,7 @@ class JarSpiderService {
 
   /// 应用退出：直接结束常驻取流 / 浏览进程，不等 JVM 自己退。
   Future<void> shutdown() async {
+    await _releaseScanHost();
     _playReaper?.cancel();
     _playReaper = null;
     final host = _playHost;
@@ -1623,11 +1665,21 @@ class JarSpiderService {
 
   void _keepPlayHost(JarSpiderHost host) {
     _playReaper?.cancel();
-    // 兜底：播放器异常未回调时，最多留 2 小时
-    _playReaper = Timer(const Duration(hours: 2), () {
-      unawaited(_releasePlayHost());
-    });
     _playHost = host;
+    if (identical(host, _scanHost)) {
+      // 扫码 JVM 也提供实际取流服务；保留到播放器释放它。
+      _scanReaper?.cancel();
+      _scanReaper = null;
+      _playReaper = null;
+      return;
+    }
+    // 兜底：播放器异常未回调时，最多留 2 小时。
+    _playReaper = Timer(const Duration(hours: 2), () {
+      _playReaper = null;
+      if (_playHost == null || !identical(_playHost, _scanHost)) {
+        unawaited(_releasePlayHost());
+      }
+    });
   }
 
   /// 回退到 serve host 取流成功后 pin 住它：壳内取流服务就在这只 JVM 里，
@@ -1682,8 +1734,42 @@ class JarSpiderService {
     _playReaper = null;
     final host = _playHost;
     _playHost = null;
-    await host?.close();
+    if (host != null && identical(host, _scanHost)) {
+      _scheduleScanReaper();
+    } else {
+      await host?.close();
+    }
     await _releasePlayServeHost();
+  }
+
+  void _scheduleScanReaper() {
+    _scanReaper?.cancel();
+    final host = _scanHost;
+    if (host == null || identical(_playHost, host)) {
+      _scanReaper = null;
+      return;
+    }
+    _scanReaper = Timer(const Duration(hours: 2), () {
+      _scanReaper = null;
+      if (identical(_scanHost, host) && !identical(_playHost, host)) {
+        unawaited(_releaseScanHost());
+      }
+    });
+  }
+
+  Future<void> _releaseScanHost({JarSpiderHost? expected}) async {
+    final host = _scanHost;
+    if (expected != null && !identical(host, expected)) return;
+    _scanReaper?.cancel();
+    _scanReaper = null;
+    _scanHost = null;
+    _scanSource = null;
+    if (host != null && identical(_playHost, host)) {
+      _playHost = null;
+      _playReaper?.cancel();
+      _playReaper = null;
+    }
+    await host?.close();
   }
 
   /// 播放结果里的「缺少网盘凭据 / 网盘接口失效」提示 → provider（已绑定才重试）。
@@ -1718,8 +1804,10 @@ class JarSpiderService {
 
   String? _driveProviderFromMessage(String message) {
     final lower = message.toLowerCase();
-    if (message.contains('夸克') || lower.contains('quark')) return 'quark';
-    if (message.contains('百度') || lower.contains('baidu')) return 'baidu';
+    final provider = driveHintFromMessage(message)?.provider;
+    if (provider == 'quark' || provider == 'uc' || provider == 'baidu') {
+      return provider;
+    }
     if (message.contains('115')) return '115';
     if (_looksLikeBiliFlag(message)) return 'bili';
     if (message.contains('UC') ||
@@ -1735,6 +1823,7 @@ class JarSpiderService {
   Future<void> _resetForDriveChange() async {
     AppLog.i('jar', '网盘凭据变更：释放常驻取流/浏览进程');
     await _releasePlayHost();
+    await _releaseScanHost();
     for (final key in _servePools.keys.toList()) {
       await _closeServePool(key);
     }
@@ -2847,8 +2936,16 @@ class JarSpiderService {
       p.join(shims, 'stubs.jar'),
       p.join(shims, 'okhttp4-compat.jar'),
       ...libs,
+      if (Platform.isWindows)
+        ...(await ArmBridgeRuntime.instance.jarPaths()).where(
+          (file) => p.basename(file).startsWith('jna-'),
+        ),
     ];
   }
+
+  bool _persistSpiderPreferences(List<String> classpath) =>
+      Platform.isWindows &&
+      classpath.any((jar) => p.basename(jar).startsWith('jna-'));
 
   Future<void> _ensureNativeDirs() async {
     final root = p.join((await _cacheDir()).path, 'native');
@@ -4458,6 +4555,9 @@ class JarSpiderService {
     required String jvmDir,
     List<String> extraProps = const [],
   }) async {
+    final scanner = Platform.isWindows && method == 'playerContent'
+        ? await SpiderScanDialog.start()
+        : null;
     final argv = <String>[
       '-noverify',
       '-Xms16m',
@@ -4471,6 +4571,10 @@ class JarSpiderService {
       '-Dfile.encoding=UTF-8',
       '-Dsun.stdout.encoding=UTF-8',
       '-Dsun.stderr.encoding=UTF-8',
+      if (scanner != null) '-Dmisatv.spider.scanDialogs=true',
+      if (_persistSpiderPreferences(classpath))
+        '-Dmisatv.spider.persistPreferences=true',
+      if (scanner != null) '-Dmisatv.spider.scanEndpoint=${scanner.endpoint}',
       '--add-opens=java.base/java.lang=ALL-UNNAMED',
       '--add-opens=java.base/java.lang.reflect=ALL-UNNAMED',
       '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED',
@@ -4495,12 +4599,14 @@ class JarSpiderService {
       ...args,
     ];
     argv.insert(0, await _jvmErrorFile());
+    final scanRequestVersion = scanner?.scanRequestVersion ?? 0;
     try {
       final host = await JarSpiderHost.start(
         java: java,
         argv: argv,
         timeout: timeout,
       );
+      host.attachScanDialog(scanner, requestVersion: scanRequestVersion);
       // JVM 会先在 stderr 报实际绑定端口（[host-proxy] listening port=）；
       // 还没报到时用确定性端口兜底，报到了就不覆盖（端口冲突会退化到临时端口）。
       //
@@ -4516,7 +4622,10 @@ class JarSpiderService {
       }
       String text;
       try {
-        text = await host.firstResult(timeout);
+        text = await host.firstResult(
+          timeout,
+          extendOnScanRequest: scanner?.scanRequestsAfter(scanRequestVersion),
+        );
       } catch (e) {
         final tail = host.errorTail;
         await host.close();
@@ -4562,6 +4671,7 @@ class JarSpiderService {
       _playHost = host;
       return text;
     } on ProcessException catch (e) {
+      await scanner?.close();
       throw SourceException('JVM 启动失败：${e.message}');
     }
   }
@@ -4709,6 +4819,8 @@ class JarSpiderService {
           '-Dfile.encoding=UTF-8',
           '-Dsun.stdout.encoding=UTF-8',
           '-Dsun.stderr.encoding=UTF-8',
+          if (_persistSpiderPreferences(classpath))
+            '-Dmisatv.spider.persistPreferences=true',
           '--add-opens=java.base/java.lang=ALL-UNNAMED',
           '--add-opens=java.base/java.lang.reflect=ALL-UNNAMED',
           '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED',
@@ -4925,6 +5037,8 @@ class JarSpiderService {
       '-Dfile.encoding=UTF-8',
       '-Dsun.stdout.encoding=UTF-8',
       '-Dsun.stderr.encoding=UTF-8',
+      if (_persistSpiderPreferences(classpath))
+        '-Dmisatv.spider.persistPreferences=true',
       '--add-opens=java.base/java.lang=ALL-UNNAMED',
       '--add-opens=java.base/java.lang.reflect=ALL-UNNAMED',
       '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED',

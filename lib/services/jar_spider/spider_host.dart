@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import '../../core/platform/process_job.dart';
+import '../../core/utils/async_serial_queue.dart';
 
 /// 折叠 JVM stderr 里的 Java 堆栈，并给重复异常降频。
 ///
@@ -115,11 +117,16 @@ class JvmStderrFilter {
 /// 与浏览路径（`SpiderRunner` 一次性调用）的关系：浏览走一次性（快、无状态），
 /// 只有真正要播的时候才拉起常驻进程，避免长期占用内存。
 class JarSpiderHost {
-  JarSpiderHost._(this._process, this._stdin, this._stdout, this._stderr);
+  JarSpiderHost._(
+    this._process,
+    this._stdin,
+    Stream<String> stdout,
+    this._stderr,
+  ) : _output = StreamIterator(stdout);
 
   final Process _process;
   final IOSink _stdin;
-  final Stream<String> _stdout;
+  final StreamIterator<String> _output;
   final Stream<String> _stderr;
 
   final List<String> _errors = [];
@@ -127,6 +134,17 @@ class JarSpiderHost {
   StreamSubscription<String>? _errSub;
   bool _closed = false;
   bool _exited = false;
+  final AsyncSerialQueue _playAgainQueue = AsyncSerialQueue();
+  SpiderScanDialog? scanDialog;
+  int _scanRequestVersionAtStart = 0;
+
+  void attachScanDialog(
+    SpiderScanDialog? dialog, {
+    required int requestVersion,
+  }) {
+    scanDialog = dialog;
+    _scanRequestVersionAtStart = requestVersion;
+  }
 
   /// 宿主代理实际端口（`-Dtvbox.proxy.port`；壳返回的 `do=pan` / `do=proxy` 地址要按它对齐）。
   int proxyPort = 0;
@@ -135,6 +153,11 @@ class JarSpiderHost {
   bool get alive => !_closed && !_exited;
 
   int get pid => _process.pid;
+  bool get usedScanDialog =>
+      _usedScanDialog ||
+      (scanDialog?.scanRequestVersion ?? _scanRequestVersionAtStart) >
+          _scanRequestVersionAtStart;
+  bool _usedScanDialog = false;
 
   /// stderr 尾部（诊断用）。
   String get errorTail => _errors.join('\n');
@@ -155,6 +178,7 @@ class JarSpiderHost {
       process.stderr.transform(utf8.decoder).transform(const LineSplitter()),
     );
     host._errSub = host._stderr.listen((line) {
+      if (line == '[SpiderScan] requested') host._usedScanDialog = true;
       final actual = hostProxyPortOf(line);
       if (actual != null) host.proxyPort = actual;
       for (final out in host._stderrFilter.feed(line)) {
@@ -177,23 +201,85 @@ class JarSpiderHost {
   }
 
   /// 读第一行结果（`SpiderHost --hold` 在挂住之前会先 println + flush）。
-  Future<String> firstResult(Duration timeout) async {
+  Future<String> firstResult(
+    Duration timeout, {
+    Stream<void>? extendOnScanRequest,
+  }) async {
+    final next = _output.moveNext();
+    final result = Completer<bool>();
+    Timer? deadline;
+    void armDeadline(Duration duration) {
+      deadline?.cancel();
+      deadline = Timer(duration, () {
+        if (!result.isCompleted) {
+          result.completeError(TimeoutException('常驻取流进程超时未返回'));
+        }
+      });
+    }
+
+    armDeadline(timeout);
+    final scanRequests = extendOnScanRequest?.listen((_) {
+      if (!result.isCompleted) {
+        armDeadline(const Duration(minutes: 10));
+      }
+    });
+    unawaited(
+      next.then<void>(
+        (hasResult) {
+          if (!result.isCompleted) result.complete(hasResult);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!result.isCompleted) result.completeError(error, stackTrace);
+        },
+      ),
+    );
     try {
-      final line = await _stdout.first.timeout(timeout);
-      return line.trim();
+      if (!await result.future) {
+        throw StateError('常驻取流进程无输出');
+      }
+      return _output.current.trim();
     } on TimeoutException {
       await close();
       throw TimeoutException('常驻取流进程超时未返回');
     } on StateError {
       await close();
       throw StateError('常驻取流进程无输出（可能已崩溃）');
+    } finally {
+      deadline?.cancel();
+      await scanRequests?.cancel();
     }
+  }
+
+  Future<String?> playAgain(
+    List<String> args,
+    Duration timeout, {
+    Stream<void> Function()? scanRequestsAfterCurrent,
+  }) {
+    Future<String?> run() async {
+      if (!alive) return null;
+      final scanRequests = scanRequestsAfterCurrent?.call();
+      try {
+        _stdin.writeln(jsonEncode(args));
+        await _stdin.flush();
+        final line = await firstResult(
+          timeout,
+          extendOnScanRequest: scanRequests,
+        );
+        return (jsonDecode(line) as String?) ?? '';
+      } on Object {
+        await close();
+        return null;
+      }
+    }
+
+    return _playAgainQueue.run<String?>(run);
   }
 
   /// 播放结束：让 JVM 自行退出（写 quit → 主线程收到后 `System.exit`）。
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    await scanDialog?.close();
     try {
       _stdin.writeln('quit');
       await _stdin.flush().timeout(const Duration(seconds: 2));
@@ -209,6 +295,7 @@ class JarSpiderHost {
       } catch (_) {}
     }
     await _errSub?.cancel();
+    await _output.cancel();
   }
 
   /// 应用退出：不给壳内守护线程留时间，直接结束进程（`TerminateProcess`）。
@@ -217,6 +304,7 @@ class JarSpiderHost {
   Future<void> killNow() async {
     if (_closed) return;
     _closed = true;
+    await scanDialog?.close();
     try {
       _stdin.writeln('quit');
       await _stdin.flush().timeout(const Duration(milliseconds: 300));
@@ -559,5 +647,119 @@ String pickPlayUrl(String rawJson) {
     return '${url ?? ''}'.trim();
   } catch (_) {
     return '';
+  }
+}
+
+void setSpiderScanPresenter(SpiderScanPresenter presenter) {
+  SpiderScanDialog.presenter = presenter;
+}
+
+typedef SpiderScanPresenter = Future<void> Function(
+  String title,
+  String image,
+  Future<void> dismissed,
+);
+
+class SpiderScanDialog {
+  SpiderScanDialog._(this._server, this._secret);
+
+  static SpiderScanPresenter? presenter;
+  final HttpServer _server;
+  final String _secret;
+  final _dismissals = <String, Completer<void>>{};
+  final StreamController<void> _scanRequests = StreamController<void>.broadcast(
+    sync: true,
+  );
+  int _scanRequestVersion = 0;
+
+  String get endpoint => 'http://127.0.0.1:${_server.port}/$_secret';
+  int get scanRequestVersion => _scanRequestVersion;
+
+  Stream<void> scanRequestsAfter(int version) {
+    return Stream<void>.multi((controller) {
+      if (_scanRequestVersion > version) {
+        controller.add(null);
+        controller.close();
+        return;
+      }
+      final subscription = _scanRequests.stream.listen(controller.add);
+      controller.onCancel = subscription.cancel;
+    });
+  }
+
+  static Future<SpiderScanDialog?> start() async {
+    if (presenter == null) return null;
+    final random = Random.secure();
+    final secret = base64UrlEncode(
+      List.generate(24, (_) => random.nextInt(256)),
+    );
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final bridge = SpiderScanDialog._(server, secret);
+    server.listen(bridge._handle);
+    return bridge;
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    final path = request.uri.pathSegments;
+    final response = request.response;
+    if (path.length != 2 ||
+        path.first != _secret ||
+        request.headers.value('origin') != null) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+    final id = path.last;
+    switch (request.method) {
+      case 'DELETE':
+        _dismissals.remove(id)?.complete();
+      case 'POST':
+        if (_dismissals.containsKey(id)) {
+          response.statusCode = HttpStatus.conflict;
+          break;
+        }
+        final dismissal = _dismissals[id] = Completer<void>();
+        try {
+          final bytes = await request.fold(<int>[], (bytes, chunk) {
+            if (bytes.length + chunk.length > 1024 * 1024) {
+              throw const FormatException('扫码消息过大');
+            }
+            return bytes..addAll(chunk);
+          });
+          final data = jsonDecode(utf8.decode(bytes));
+          if (data is! Map<String, dynamic> ||
+              data['title'] is! String ||
+              data['image'] is! String) {
+            throw const FormatException();
+          }
+          if (dismissal.isCompleted) break;
+          final show = presenter;
+          if (show != null) {
+            _scanRequestVersion++;
+            _scanRequests.add(null);
+            await show(
+              data['title'] as String,
+              data['image'] as String,
+              dismissal.future,
+            );
+          }
+        } on FormatException {
+          response.statusCode = HttpStatus.badRequest;
+        } finally {
+          _dismissals.remove(id);
+        }
+      default:
+        response.statusCode = HttpStatus.methodNotAllowed;
+    }
+    await response.close();
+  }
+
+  Future<void> close() async {
+    for (final dismissal in _dismissals.values) {
+      dismissal.complete();
+    }
+    _dismissals.clear();
+    await _server.close(force: true);
+    await _scanRequests.close();
   }
 }

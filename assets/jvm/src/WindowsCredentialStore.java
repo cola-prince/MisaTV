@@ -41,6 +41,14 @@ public final class WindowsCredentialStore {
 
     private WindowsCredentialStore() {}
 
+    public static byte[] protectPreferences(byte[] bytes) throws IOException {
+        return transform(bytes, true);
+    }
+
+    public static byte[] unprotectPreferences(byte[] bytes) throws IOException {
+        return transform(bytes, false);
+    }
+
     static JSONObject read(String origin) {
         try {
             Path path = fileFor(origin);

@@ -2,6 +2,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kniephos/services/drive/drive_line_hint.dart';
 
 void main() {
+  test('网盘别名可从线路名和登录提示识别', () {
+    const aliases = {'夸父': 'quark', '优汐': 'uc', '阿狸': 'aliyun', '嘟嘟': 'baidu'};
+    for (final entry in aliases.entries) {
+      expect(driveHintFromFlag('${entry.key}原画')?.provider, entry.value);
+      expect(driveHintFromMessage('请先登录${entry.key}')?.provider, entry.value);
+    }
+    expect(driveHintFromFlag('阿狸原画')?.webLogin, isFalse);
+  });
+
   group('driveHintFromFlag', () {
     test('扫码登录的三家都能识别', () {
       final quark = driveHintFromFlag('夸克原画');

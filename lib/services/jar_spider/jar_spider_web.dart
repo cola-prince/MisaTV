@@ -1,6 +1,10 @@
 import '../../models/site_config.dart';
 import '../../models/vod.dart';
 
+void setSpiderScanPresenter(
+  Future<void> Function(String, String, Future<void>) presenter,
+) {}
+
 /// Web 版没有 JVM，JAR 蜘蛛不可用；接口保持与 IO 版一致。
 class JarSpiderService {
   JarSpiderService({

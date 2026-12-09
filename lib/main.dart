@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app.dart';
 import 'ui/detail_full.dart';
 import 'ui/flow_receiver.dart';
+import 'ui/widgets/drive_web_login_dialog.dart';
 import 'core/logging/app_log.dart';
 import 'core/net/app_http.dart';
 import 'core/net/proxy_runtime.dart';
@@ -322,6 +323,7 @@ Future<void> _bootstrap(
     onClosed: state.reloadUserDataFromStore,
   );
 
+  installSpiderDriveLogin();
   runApp(KniephosApp(state: state, rootBuilder: rootBuilder));
   // 首帧之后才初始化托盘 / 老板键：此时窗口与消息循环都已就绪，
   // 原生托盘 API 才能安全调用（原因见上面 `bossKey` 处的注释）。

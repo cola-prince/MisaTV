@@ -181,6 +181,18 @@ public class DexNative {
             return;
         }
         try {
+            // Provide the host crypto methods before the spider loads its saved cookies.
+            java.lang.reflect.Field crypto = io.getField("i");
+            if (crypto.get(null) == null) {
+                io.getMethod("setClass", Class.class).invoke(null,
+                        Class.forName("com.github.catvod.spider.HideUtils", false, loader));
+            }
+        } catch (NoSuchFieldException | NoSuchMethodException ignored) {
+            // Older InitOrigin versions do not expose this hook.
+        } catch (ReflectiveOperationException e) {
+            log("InitOrigin crypto bridge failed: " + e);
+        }
+        try {
             io.getMethod("init", android.content.Context.class).invoke(null, context);
             log("InitOrigin.init OK");
         } catch (Throwable t) {
