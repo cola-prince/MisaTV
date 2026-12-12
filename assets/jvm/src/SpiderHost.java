@@ -5,8 +5,10 @@ import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -119,12 +121,24 @@ public class SpiderHost {
       if ("--hold".equals(args[0])) {
         hold = true;
         args = Arrays.copyOfRange(args, 1, args.length);
-        if (args.length < 3) throw new IllegalArgumentException("usage: SpiderHost --hold <jars;...> <className> <method> [args...]");
       }
+      boolean utf8Args = args.length > 0 && "--utf8-args".equals(args[0]);
+      if (utf8Args) {
+        args = Arrays.copyOfRange(args, 1, args.length);
+      }
+      if (args.length < 3) throw new IllegalArgumentException("missing spider JAR, class or method");
       String[] jars = args[0].split(";");
       Env env = setupEnv(jars);
       bindHostProxyLoader(env.cl);
       String[] invocation = args.length > 3 ? Arrays.copyOfRange(args, 3, args.length) : new String[0];
+      if (utf8Args) {
+        for (int i = 0; i < invocation.length; i++) {
+          if (invocation[i].startsWith("~")) {
+            byte[] bytes = Base64.getDecoder().decode(invocation[i].substring(1));
+            invocation[i] = new String(bytes, StandardCharsets.UTF_8);
+          }
+        }
+      }
       Object spider = newSpider(env, args[1], invocation);
       String result = "alistLogin".equals(args[2])
           ? AListLoginBridge.setup(spider, realOut)

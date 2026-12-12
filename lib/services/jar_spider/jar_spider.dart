@@ -4592,11 +4592,11 @@ class JarSpiderService {
       classpath.join(';'),
       'SpiderHost',
       '--hold',
+      if (Platform.isWindows) '--utf8-args',
       jar,
       className,
       method,
-      ext,
-      ...args,
+      ..._spiderInvocationArgs(ext, args),
     ];
     argv.insert(0, await _jvmErrorFile());
     final scanRequestVersion = scanner?.scanRequestVersion ?? 0;
@@ -5024,6 +5024,9 @@ class JarSpiderService {
     List<String> extraProps = const [],
     Future<Map<String, String>?> Function(String)? alistPrompt,
   }) async {
+    final useHost = extraProps.any(
+      (prop) => prop.startsWith('-Dmisatv.spider.credentialsDir='),
+    );
     final argv = <String>[
       '-noverify',
       '-Xms16m',
@@ -5054,17 +5057,12 @@ class JarSpiderService {
       ...ProxyRuntime.instance.jvmProps,
       '-cp',
       classpath.join(';'),
-      if (extraProps.any(
-        (prop) => prop.startsWith('-Dmisatv.spider.credentialsDir='),
-      ))
-        'SpiderHost'
-      else
-        'SpiderRunner',
+      useHost ? 'SpiderHost' : 'SpiderRunner',
+      if (useHost && Platform.isWindows) '--utf8-args',
       jar,
       className,
       method,
-      ext,
-      ...args,
+      if (useHost) ..._spiderInvocationArgs(ext, args) else ...[ext, ...args],
     ];
     argv.insert(0, await _jvmErrorFile());
     try {
@@ -5108,6 +5106,19 @@ class JarSpiderService {
     } on ProcessException catch (e) {
       throw SourceException('JVM 启动失败：${e.message}');
     }
+  }
+
+  List<String> _spiderInvocationArgs(String ext, List<String> args) {
+    // Windows JDK 17 converts argv through the native code page before Java
+    // sees it. Escape Unicode arguments while keeping ASCII arguments compact.
+    return [
+      for (final arg in [ext, ...args])
+        if (Platform.isWindows &&
+            (arg.startsWith('~') || arg.codeUnits.any((unit) => unit > 0x7f)))
+          '~${base64Encode(utf8.encode(arg))}'
+        else
+          arg,
+    ];
   }
 
   Future<List<String>> _proxyProps(String jarPath) async {
